@@ -107,7 +107,8 @@ public sealed class UpdateService : IDisposable
                 Available = latest;
                 SetState(UpdateState.Available);
                 if (isNew) Log.Info($"Update available: {latest.Display} ({latest.AssetName})");
-                Found?.Invoke(latest);
+                try { Found?.Invoke(latest); }
+                catch (Exception ex) { Log.Error("Update found handler", ex); }
             }
             else
             {
@@ -115,7 +116,7 @@ public sealed class UpdateService : IDisposable
                 SetState(UpdateState.UpToDate);
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex)
         {
             Log.Error("Update check", ex);
             Error = "Couldn't reach GitHub to check for updates.";

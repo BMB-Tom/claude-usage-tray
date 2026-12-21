@@ -68,42 +68,43 @@ internal sealed class Notifier
         catch (Exception ex) { Log.Error("Notification unregistration", ex); }
     }
 
-    public bool ShowAlert(string title, string text)
-    {
-        if (!IsRegistered) return false;
-        return Show(new AppNotificationBuilder()
-            .AddArgument(ActionKey, ActionOpen)
-            .AddText(title)
-            .AddText(text)
-            .BuildNotification());
-    }
+    public bool ShowAlert(string title, string text) => IsRegistered && Show("alert", () => new AppNotificationBuilder()
+        .AddArgument(ActionKey, ActionOpen)
+        .AddText(title)
+        .AddText(text)
+        .BuildNotification());
 
-    public bool ShowUpdateAvailable(UpdateInfo info)
-    {
-        if (!IsRegistered) return false;
-        return Show(new AppNotificationBuilder()
-            .AddArgument(ActionKey, ActionOpen)
-            .SetTag(UpdateTag).SetGroup(UpdateGroup)
-            .AddText("Update available")
-            .AddText($"Claude Usage Tray {info.Display} is ready to install. You have {UpdateService.CurrentDisplay}.")
-            .AddButton(new AppNotificationButton("Update now").AddArgument(ActionKey, ActionInstallUpdate))
-            .AddButton(new AppNotificationButton("What's new").SetInvokeUri(new Uri(info.PageUrl)))
-            .BuildNotification());
-    }
+    public bool ShowUpdateAvailable(UpdateInfo info) => IsRegistered && Show("update available", () => new AppNotificationBuilder()
+        .AddArgument(ActionKey, ActionOpen)
+        .SetTag(UpdateTag).SetGroup(UpdateGroup)
+        .AddText("Update available")
+        .AddText($"Claude Usage Tray {info.Display} is ready to install. You have {UpdateService.CurrentDisplay}.")
+        .AddButton(new AppNotificationButton(Label("Update now")).AddArgument(ActionKey, ActionInstallUpdate))
+        .AddButton(new AppNotificationButton(Label("Release notes")).SetInvokeUri(new Uri(info.PageUrl)))
+        .BuildNotification());
+
+    /// <summary>
+    /// The builder writes button labels into single-quoted XML attributes without escaping them,
+    /// so a plain apostrophe makes the whole notification invalid. Use the typographic one.
+    /// </summary>
+    private static string Label(string s) => s.Replace('\'', '\u2019');
 
     /// <summary>Replaces the "update available" notification with a live progress bar.</summary>
     public void ShowUpdateProgress(UpdateInfo info)
     {
         if (!IsRegistered) return;
         _progressSeq = 1;
-        var n = new AppNotificationBuilder()
-            .SetTag(UpdateTag).SetGroup(UpdateGroup)
-            .AddText($"Updating Claude Usage Tray to {info.Display}")
-            .AddProgressBar(new AppNotificationProgressBar().BindStatus().BindValue().BindValueStringOverride())
-            .MuteAudio()
-            .BuildNotification();
-        n.Progress = new AppNotificationProgressData(_progressSeq) { Status = "Downloading…", Value = 0, ValueStringOverride = "0%" };
-        Show(n);
+        Show("update progress", () =>
+        {
+            var n = new AppNotificationBuilder()
+                .SetTag(UpdateTag).SetGroup(UpdateGroup)
+                .AddText($"Updating Claude Usage Tray to {info.Display}")
+                .AddProgressBar(new AppNotificationProgressBar().BindStatus().BindValue().BindValueStringOverride())
+                .MuteAudio()
+                .BuildNotification();
+            n.Progress = new AppNotificationProgressData(_progressSeq) { Status = "Downloading…", Value = 0, ValueStringOverride = "0%" };
+            return n;
+        });
     }
 
     public async void UpdateProgress(double value, string status, bool force = false)
@@ -132,16 +133,19 @@ internal sealed class Notifier
         catch { }
     }
 
-    private static bool Show(AppNotification n)
+    /// <summary>Builds and shows a notification; any failure (building included) is logged, never thrown.</summary>
+    private static bool Show(string what, Func<AppNotification> build)
     {
         try
         {
+            var n = build();
             AppNotificationManager.Default.Show(n);
+            if (n.Id == 0) Log.Info($"Notification ({what}) was not shown: notifications may be off for this app");
             return n.Id != 0;
         }
         catch (Exception ex)
         {
-            Log.Error("Notification", ex);
+            Log.Error($"Notification ({what})", ex);
             return false;
         }
     }
