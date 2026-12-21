@@ -27,10 +27,14 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'GitHub CLI (gh
 gh release view $tag *> $null
 if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists. Bump <Version> in the csproj first." }
 
-$assets = foreach ($rid in $Runtime) {
-    & (Join-Path $PSScriptRoot 'build-installer.ps1') -Runtime $rid
-    Join-Path $root "artifacts\installer\ClaudeUsageTray-Setup-$version-$($rid.Split('-')[1]).exe"
-}
+# @(): with one runtime this must stay an array; a plain string would be splatted one character at a time.
+$assets = @(foreach ($rid in $Runtime) {
+    # Out-Host: the build's console output must not end up in the list of files to upload.
+    & (Join-Path $PSScriptRoot 'build-installer.ps1') -Runtime $rid | Out-Host
+    $file = Join-Path $root "artifacts\installer\ClaudeUsageTray-Setup-$version-$($rid.Split('-')[1]).exe"
+    if (-not (Test-Path $file)) { throw "Setup not found: $file" }
+    $file
+})
 
 $noteArgs = if ($NotesFile) { @('--notes-file', $NotesFile) } elseif ($Notes) { @('--notes', $Notes) } else { @('--generate-notes') }
 gh release create $tag @assets --title "Claude Usage Tray $version" @noteArgs

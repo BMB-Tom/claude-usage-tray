@@ -70,6 +70,7 @@ public sealed class UpdateService : IDisposable
         _timer.IsRepeating = true;
         _timer.Tick += (_, _) =>
         {
+            if (_timer.Interval == FirstCheck) CleanupDownloads();
             _timer.Interval = Interval;
             _ = CheckAsync();
         };
@@ -141,7 +142,7 @@ public sealed class UpdateService : IDisposable
         SetState(UpdateState.Downloading);
         try
         {
-            var dir = Path.Combine(Path.GetTempPath(), "ClaudeUsageTray-Update");
+            var dir = DownloadDir;
             Directory.CreateDirectory(dir);
             foreach (var old in Directory.EnumerateFiles(dir))
                 try { File.Delete(old); } catch { /* still in use by an earlier setup run */ }
@@ -224,6 +225,19 @@ public sealed class UpdateService : IDisposable
             return new UpdateInfo(Normalize(version), tag, page, name, url, size, sha);
         }
         return null; // a release without a setup for this architecture
+    }
+
+    private static string DownloadDir => Path.Combine(Path.GetTempPath(), "ClaudeUsageTray-Update");
+
+    /// <summary>The setup that installed this version has long finished by the first check: remove its download.</summary>
+    private void CleanupDownloads()
+    {
+        if (State is UpdateState.Downloading or UpdateState.Installing) return;
+        try
+        {
+            if (Directory.Exists(DownloadDir)) Directory.Delete(DownloadDir, recursive: true);
+        }
+        catch { /* still in use; the next update clears it */ }
     }
 
     private static Version Normalize(Version v) => new(v.Major, Math.Max(0, v.Minor), Math.Max(0, v.Build));
