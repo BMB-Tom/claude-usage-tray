@@ -50,11 +50,21 @@ claude.ai sits behind Cloudflare, so requests go through a hidden WebView2 that 
 - **Sign out** (Settings → Sign out, or the tray menu) clears the stored session and the WebView2 profile's cookies and cache.
 - Nothing is sent anywhere except claude.ai.
 
+## Install
+
+Run `ClaudeUsageTray-Setup-<version>-x64.exe` (see [Installer](#installer) to build it).
+
+- Installs for the current user only, into `%LOCALAPPDATA%\Programs\Claude Usage Tray`. No admin prompt.
+- Bundles .NET and the Windows App SDK, so there's nothing else to install.
+- Adds a Start menu shortcut, and optionally a desktop shortcut and Start with Windows.
+- Upgrading or uninstalling closes a running copy cleanly first.
+- The uninstaller asks whether to also remove your saved sign-in and settings.
+
 ## Requirements
 
 - Windows 10 version 2004 (build 19041) or later; Windows 11 recommended for the full glass effect
-- [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0) to build
 - Microsoft Edge WebView2 Runtime (already installed on current Windows)
+- To build: [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), and [Inno Setup 6](https://jrsoftware.org/isinfo.php) for the installer
 
 ## Build and run
 
@@ -72,6 +82,15 @@ dotnet publish src\ClaudeUsageTray -c Release -o artifacts\publish
 
 Then run `artifacts\publish\ClaudeUsageTray.exe`. ARM64 builds automatically on ARM64 machines, or pass `-r win-arm64`.
 
+### Installer
+
+```powershell
+winget install JRSoftware.InnoSetup    # once
+.\tools\build-installer.ps1             # or -Runtime win-arm64
+```
+
+This publishes a self-contained, trimmed Release build to `artifacts\installer\app-x64` and packages it with [installer/ClaudeUsageTray.iss](installer/ClaudeUsageTray.iss) into `artifacts\installer\ClaudeUsageTray-Setup-<version>-x64.exe` (about 25 MB). The version comes from `<Version>` in the csproj.
+
 ### Command-line flags
 
 | Flag | Effect |
@@ -79,6 +98,7 @@ Then run `artifacts\publish\ClaudeUsageTray.exe`. ARM64 builds automatically on 
 | `--autostart` | Start hidden in the tray (used by Start with Windows) |
 | `--sign-in` / `--sign-in=google\|apple\|email` | Open the sign-in window, optionally clicking that provider for you |
 | `--demo` | Show sample data without signing in (handy for screenshots) |
+| `--quit` | Close the running copy (the installer uses the same signal) |
 
 Running the exe again while it's already running just opens the flyout.
 
@@ -95,6 +115,8 @@ src/ClaudeUsageTray/
   Interop/               Shell_NotifyIcon tray icon, dynamic ring icon renderer, Win32 P/Invoke
   Helpers/               formatting, palette, animation helpers, log
 tools/make-icon.ps1      regenerates Assets/AppIcon.ico
+tools/build-installer.ps1  builds the setup exe
+installer/               Inno Setup script
 ```
 
 ## Notes

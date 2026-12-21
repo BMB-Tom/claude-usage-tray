@@ -17,6 +17,9 @@ public partial class App : Application
     private SignInWindow? _signIn;
     private EventWaitHandle? _showSignal;
     private RegisteredWaitHandle? _showWait;
+    private EventWaitHandle? _quitSignal;
+    private RegisteredWaitHandle? _quitWait;
+    private bool _quitting;
     private DispatcherQueue _queue = null!;
 
     public App(string[] args)
@@ -88,6 +91,9 @@ public partial class App : Application
         // A second launch signals us to open the flyout.
         _showSignal = new EventWaitHandle(false, EventResetMode.AutoReset, Program.ShowEventName);
         _showWait = ThreadPool.RegisterWaitForSingleObject(_showSignal, (_, _) => _queue.TryEnqueue(() => _flyout.ShowFlyout()), null, -1, false);
+        // `ClaudeUsageTray.exe --quit` (and the installer/uninstaller) ask us to exit cleanly.
+        _quitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, Program.QuitEventName);
+        _quitWait = ThreadPool.RegisterWaitForSingleObject(_quitSignal, (_, _) => _queue.TryEnqueue(Quit), null, -1, true);
 
         bool autostart = _args.Any(a => a.Equals("--autostart", StringComparison.OrdinalIgnoreCase));
         var signInArg = _args.FirstOrDefault(a => a.StartsWith("--sign-in", StringComparison.OrdinalIgnoreCase));
@@ -199,8 +205,12 @@ public partial class App : Application
 
     private void Quit()
     {
+        if (_quitting) return; // menu Quit and the quit signal can race
+        _quitting = true;
         _showWait?.Unregister(null);
         _showSignal?.Dispose();
+        _quitWait?.Unregister(null);
+        _quitSignal?.Dispose();
         _signIn?.Close();
         _ctl.Shutdown();
         _tray.Dispose();
