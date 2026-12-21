@@ -1,0 +1,30 @@
+# Build output
+bin/
+obj/
+artifacts/
+publish/
+AppPackages/
+BundleArtifacts/
+
+# IDE / user state
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.rsuser
+*.DotSettings.user
+
+# Packages
+*.nupkg
+packages/
+
+# Logs and local data (the app keeps its own data in %LOCALAPPDATA%\ClaudeUsageTray)
+*.log
+session.bin
+settings.json
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store

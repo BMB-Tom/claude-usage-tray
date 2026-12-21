@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Window
+    x:Class="ClaudeUsageTray.Views.SignInWindow"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Sign in to Claude">
+
+    <Grid x:Name="Root">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="48" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <Grid IsHitTestVisible="False" Grid.RowSpan="3">
+            <Ellipse Width="420" Height="420" Margin="-180,-200,0,0" HorizontalAlignment="Left" VerticalAlignment="Top">
+                <Ellipse.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop Offset="0" Color="#40FF8A65" />
+                        <GradientStop Offset="1" Color="#00FF8A65" />
+                    </RadialGradientBrush>
+                </Ellipse.Fill>
+            </Ellipse>
+            <Ellipse Width="460" Height="460" Margin="0,0,-220,-220" HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                <Ellipse.Fill>
+                    <RadialGradientBrush>
+                        <GradientStop Offset="0" Color="#40A78BFA" />
+                        <GradientStop Offset="1" Color="#00A78BFA" />
+                    </RadialGradientBrush>
+                </Ellipse.Fill>
+            </Ellipse>
+        </Grid>
+
+        <!-- Custom title bar -->
+        <Grid x:Name="TitleBar" Padding="16,0,140,0" ColumnSpacing="10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid Width="22" Height="22" VerticalAlignment="Center">
+                <Ellipse Margin="3" Stroke="{StaticResource BrandBrush}" StrokeThickness="2.4" />
+                <Ellipse Width="3.5" Height="3.5" Fill="White" />
+            </Grid>
+            <TextBlock Grid.Column="1" VerticalAlignment="Center" FontSize="13" FontWeight="SemiBold" Text="Sign in to Claude" />
+            <Border Grid.Column="2" Margin="6,0,0,0" Padding="9,3,10,4" HorizontalAlignment="Left" VerticalAlignment="Center" Background="#14FFFFFF" BorderBrush="#1FFFFFFF" BorderThickness="1" CornerRadius="9">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontFamily="{StaticResource IconFont}" FontSize="10" Foreground="#FF5EEAD4" Glyph="&#xE72E;" />
+                    <TextBlock x:Name="HostText" FontSize="11.5" Opacity="0.8" Text="claude.ai" />
+                </StackPanel>
+            </Border>
+        </Grid>
+
+        <Border Grid.Row="1" Margin="10,0,10,0" BorderBrush="{StaticResource GlassEdgeBrush}" BorderThickness="1" CornerRadius="12" Background="#0AFFFFFF">
+            <Grid>
+                <WebView2 x:Name="Web" DefaultBackgroundColor="Transparent" />
+                <StackPanel x:Name="Loading" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="14">
+                    <ProgressRing Width="34" Height="34" IsActive="True" />
+                    <TextBlock x:Name="LoadingText" HorizontalAlignment="Center" FontSize="12" Opacity="0.65" Text="Opening claude.ai…" />
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <Grid Grid.Row="2" Padding="18,10,18,12">
+            <TextBlock x:Name="StatusText" FontSize="11" Opacity="0.55" Text="Your password and social sign-in go straight to Claude and its providers. This app never sees them." TextWrapping="Wrap" />
+        </Grid>
+    </Grid>
+</Window>
