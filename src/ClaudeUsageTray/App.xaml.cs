@@ -178,6 +178,8 @@ public partial class App : Application
     {
         _flyout.RenderUpdate();
         if (_updates.State != _lastUpdateState) UpdateTray(); // tooltip mentions an available update
+        // A check pulls in the HTTPS stack; once it's done, give that memory back (no-op while the flyout is open).
+        if (_lastUpdateState == UpdateState.Checking && _updates.State != UpdateState.Checking) _flyout.ScheduleTrim();
         _lastUpdateState = _updates.State;
         if (_updates.State == UpdateState.Downloading)
             _notifier.UpdateProgress(_updates.Progress, "Downloading…");
