@@ -30,6 +30,13 @@ internal static class Format
         return $"{local.ToString("ddd", CultureInfo.CurrentCulture)} {t}";
     }
 
+    public static string Bytes(long n) => n switch
+    {
+        >= 1 << 20 => $"{n / 1048576.0:0.0} MB",
+        >= 1 << 10 => $"{n / 1024.0:0} KB",
+        _ => $"{n} B",
+    };
+
     public static string Tokens(long n) => n switch
     {
         >= 1_000_000_000 => $"{n / 1e9:0.##}B",

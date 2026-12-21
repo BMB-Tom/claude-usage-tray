@@ -49,6 +49,10 @@ public sealed class AppSettings
     public string InsightsRange { get; set; } = "7d";
     public bool InsightsExpanded { get; set; }
     public bool FirstRunDone { get; set; }
+    /// <summary>Release tag we last raised an "update available" notification for (once per release).</summary>
+    public string? LastNotifiedUpdate { get; set; }
+    /// <summary>Version that last ran; a change means an update just finished.</summary>
+    public string? LastRunVersion { get; set; }
 }
 
 /// <summary>What we keep after sign-in: claude.ai cookies plus the user agent they were issued to.</summary>

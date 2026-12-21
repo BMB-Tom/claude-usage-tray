@@ -10,14 +10,28 @@ public sealed record LimitBucket(
     double Utilization,
     DateTimeOffset? ResetsAt,
     BucketKind Kind,
-    bool IsFable);
+    bool IsFable)
+{
+    /// <summary>Length of the rolling window, used for the "time elapsed" pace tick (null = unknown).</summary>
+    public TimeSpan? Window { get; init; }
+
+    /// <summary>For a scoped weekly limit (e.g. Fable): % of the all-models weekly allowance used by this scope.</summary>
+    public double? UsedOfWeekly { get; init; }
+
+    /// <summary>For a scoped weekly limit: the most of the all-models weekly allowance this scope may use, in %.</summary>
+    public double? AllowanceOfWeekly { get; init; }
+}
 
 public sealed record ExtraUsage(bool Enabled, double? MonthlyLimit, double? UsedCredits, double? Utilization, string? Currency);
+
+/// <summary>One product's share of this week's usage (Claude Code, Chats, Cowork, ...).</summary>
+public sealed record UsageShare(string Key, string Name, double Percent, double? PercentOfLimit);
 
 public sealed class UsageSnapshot
 {
     public required IReadOnlyList<LimitBucket> Buckets { get; init; }
     public ExtraUsage? Extra { get; init; }
+    public IReadOnlyList<UsageShare> WeeklyBreakdown { get; init; } = [];
     public DateTimeOffset FetchedAt { get; init; } = DateTimeOffset.Now;
 
     public LimitBucket? Session => Buckets.FirstOrDefault(b => b.Kind == BucketKind.Session);

@@ -61,7 +61,9 @@ LZMANumBlockThreads=4
 Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [Tasks]
-Name: "startup"; Description: "Start {#AppName} when I sign in to Windows"
+; Offered on first install only; afterwards the app's own "Start with Windows" switch owns this,
+; so an update never turns it back on.
+Name: "startup"; Description: "Start {#AppName} when I sign in to Windows"; Check: IsFreshInstall
 Name: "desktopicon"; Description: "Create a desktop shortcut"; Flags: unchecked
 
 [Files]
@@ -74,10 +76,16 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExe}"; Tasks: desktopico
 [Registry]
 ; Same value the app's own "Start with Windows" switch writes, so the two stay in sync.
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "ClaudeUsageTray"; \
-  ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: startup; Flags: uninsdeletevalue
+  ValueData: """{app}\{#AppExe}"" --autostart"; Tasks: startup; Check: IsFreshInstall; Flags: uninsdeletevalue
 
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Open {#AppName} now"; Flags: nowait postinstall skipifsilent
+; In-app updates run setup silently with /RELAUNCH=1: start the new version straight away, in the tray.
+Filename: "{app}\{#AppExe}"; Parameters: "--autostart"; Flags: nowait; Check: ShouldRelaunch
+
+[UninstallRun]
+; Remove the app's Windows notification registration (display name, icon, click handler).
+Filename: "{app}\{#AppExe}"; Parameters: "--unregister-notifications"; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterNotifications"
 
 [Code]
 const
@@ -90,6 +98,20 @@ const
 
 var
   RemoveUserData: Boolean;
+  FreshInstall: Boolean;
+
+const
+  UninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{9AC76D69-36BE-448D-B9C3-127AA0DFB4A7}_is1';
+
+function IsFreshInstall: Boolean;
+begin
+  Result := FreshInstall;
+end;
+
+function ShouldRelaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
 
 function OpenEvent(dwDesiredAccess: DWORD; bInheritHandle: BOOL; lpName: string): THandle;
   external 'OpenEventW@kernel32.dll stdcall';
@@ -149,6 +171,8 @@ end;
 
 function InitializeSetup: Boolean;
 begin
+  { Decided once, before anything is written: is a previous version installed? }
+  FreshInstall := not RegKeyExists(HKCU, UninstallKey);
   Result := True;
   if not HasWebView2 then
     Result := SuppressibleMsgBox(

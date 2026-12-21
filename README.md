@@ -12,16 +12,19 @@ A lightweight Windows tray app, built with WinUI 3, that shows your Claude plan 
   - Every weekly limit the API returns (all models, per-model limits), each with a "time elapsed" tick so you can tell whether you're ahead of or behind pace.
   - Extra usage spend for the month, when it's enabled.
 - **Fable usage**:
-  - A dedicated card. When your plan has a separate Fable limit it shows that limit; otherwise it says that Fable draws from your weekly all-models limit.
-  - It also shows your local Fable activity: requests, output tokens and top effort.
+  - A dedicated card for the weekly Fable limit, with its reset time and a pace tick. It also shows how much of your weekly all-models limit Fable may use and how much it has used so far.
+  - When your plan has no separate Fable limit, it says that Fable draws from your weekly all-models limit.
+  - It also shows your local Fable activity from Claude Code on this PC: requests, output tokens and top effort.
+- **This week by product**: how your weekly usage splits between Claude Code, chats and other products.
 - **Insights (expandable)** for 24 h / 7 d / 30 d:
   - Most used model, with share of requests and output tokens.
   - Effort by model: which effort level (Low / Medium / High / X-High / Max) you use most for each model.
   - 14-day activity chart.
   - claude.ai chats by model.
 - **Tray ring icon**: the icon itself is a live gauge of the busiest limit. It turns amber at 70% and red at 90%. The tooltip lists every limit.
-- **Limit alerts**: an optional notification at 80% and 95% of each limit.
+- **Limit alerts**: an optional Windows notification at 80% and 95% of each limit.
 - **Start with Windows**: an optional setting that starts the app straight to the tray.
+- **Updates from GitHub**: the app checks this repository's latest release shortly after it starts and every 6 hours. When a newer version is out, you get a Windows notification with **Update now**, and a banner in the flyout. Updating downloads the release's setup, verifies its size and SHA-256 against GitHub, installs it silently and restarts the app. You can also check from Settings → Updates or the tray menu.
 
 ## Lightweight by design
 
@@ -48,17 +51,18 @@ claude.ai sits behind Cloudflare, so requests go through a hidden WebView2 that 
 - Your claude.ai session cookies are encrypted with Windows DPAPI (current-user scope) in `%LOCALAPPDATA%\ClaudeUsageTray\session.bin`.
 - The WebView2 profile, settings and a small rolling log (256 KB max) live in `%LOCALAPPDATA%\ClaudeUsageTray`.
 - **Sign out** (Settings → Sign out, or the tray menu) clears the stored session and the WebView2 profile's cookies and cache.
-- Nothing is sent anywhere except claude.ai.
+- Nothing is sent anywhere except claude.ai, and the update check: an anonymous request to the GitHub API for this repository's latest release.
 
 ## Install
 
-Run `ClaudeUsageTray-Setup-<version>-x64.exe` (see [Installer](#installer) to build it).
+Download `ClaudeUsageTray-Setup-<version>-x64.exe` from [Releases](https://github.com/BMB-Tom/claude-usage-tray/releases/latest) and run it (or see [Installer](#installer) to build it yourself).
 
 - Installs for the current user only, into `%LOCALAPPDATA%\Programs\Claude Usage Tray`. No admin prompt.
 - Bundles .NET and the Windows App SDK, so there's nothing else to install.
 - Adds a Start menu shortcut, and optionally a desktop shortcut and Start with Windows.
-- Upgrading or uninstalling closes a running copy cleanly first.
+- Upgrading or uninstalling closes a running copy cleanly first. An upgrade keeps your Start with Windows choice.
 - The uninstaller asks whether to also remove your saved sign-in and settings.
+- Later versions install from inside the app (see Updates from GitHub above).
 
 ## Requirements
 
@@ -89,7 +93,16 @@ winget install JRSoftware.InnoSetup    # once
 .\tools\build-installer.ps1             # or -Runtime win-arm64
 ```
 
-This publishes a self-contained, trimmed Release build to `artifacts\installer\app-x64` and packages it with [installer/ClaudeUsageTray.iss](installer/ClaudeUsageTray.iss) into `artifacts\installer\ClaudeUsageTray-Setup-<version>-x64.exe` (about 25 MB). The version comes from `<Version>` in the csproj.
+This publishes a self-contained, trimmed Release build to `artifacts\installer\app-x64` and packages it with [installer/ClaudeUsageTray.iss](installer/ClaudeUsageTray.iss) into `artifacts\installer\ClaudeUsageTray-Setup-<version>-x64.exe` (about 25 MB). The version comes from `<Version>` in the csproj; `-Version 1.2.3` overrides it.
+
+### Releasing an update
+
+1. Bump `<Version>` in [src/ClaudeUsageTray/ClaudeUsageTray.csproj](src/ClaudeUsageTray/ClaudeUsageTray.csproj), then commit and push.
+2. Run `.\tools\publish-release.ps1 -Notes "What changed"`. It builds the setup and creates the GitHub release `v<Version>` with it attached.
+
+Installed copies find it on their next check. The app looks for an asset named `ClaudeUsageTray-Setup-*-x64.exe` (or `-arm64.exe`) on the latest non-draft, non-prerelease release, so keep that name.
+
+To test the updater, install an older build of the same code (`.\tools\build-installer.ps1 -Version 1.0.9`), then run `ClaudeUsageTray.exe --update`.
 
 ### Command-line flags
 
@@ -99,6 +112,9 @@ This publishes a self-contained, trimmed Release build to `artifacts\installer\a
 | `--sign-in` / `--sign-in=google\|apple\|email` | Open the sign-in window, optionally clicking that provider for you |
 | `--demo` | Show sample data without signing in (handy for screenshots) |
 | `--quit` | Close the running copy (the installer uses the same signal) |
+| `--update` | Check GitHub now and install a newer release if there is one |
+| `--diagnostics` | Save the raw usage response to `%LOCALAPPDATA%\ClaudeUsageTray\usage-raw.json`, for troubleshooting the parser |
+| `--unregister-notifications` | Remove the app's Windows notification registration (the uninstaller runs this) |
 
 Running the exe again while it's already running just opens the flyout.
 
@@ -111,15 +127,17 @@ src/ClaudeUsageTray/
   Views/                 FlyoutWindow (main UI), SignInWindow, GlassBackdrop (acrylic)
   Controls/              RingGauge, MeterBar, SegmentBar, ActivityChart (Composition-animated)
   Services/              ClaudeApi, BrowserFetcher (WebView2 transport), UsageController,
-                         LocalStatsService (Claude Code logs), Storage (settings, DPAPI session)
+                         LocalStatsService (Claude Code logs), Storage (settings, DPAPI session),
+                         UpdateService (GitHub releases), Notifier (Windows app notifications)
   Interop/               Shell_NotifyIcon tray icon, dynamic ring icon renderer, Win32 P/Invoke
   Helpers/               formatting, palette, animation helpers, log
-tools/make-icon.ps1      regenerates Assets/AppIcon.ico
+tools/make-icon.ps1      regenerates Assets/AppIcon.ico and AppIcon.png
 tools/build-installer.ps1  builds the setup exe
+tools/publish-release.ps1  builds the setup and publishes it as a GitHub release
 installer/               Inno Setup script
 ```
 
 ## Notes
 
-- The claude.ai usage API is undocumented and may change. The parser is intentionally lenient: any `five_hour`, `seven_day*` or Fable bucket it finds is shown.
+- The claude.ai usage API is undocumented and may change. The parser reads the `limits` list first (session, weekly, and per-model weekly limits such as Fable), then falls back to the older `five_hour` / `seven_day*` objects, so it keeps working if either goes away.
 - Extra-usage amounts are assumed to be reported in cents.

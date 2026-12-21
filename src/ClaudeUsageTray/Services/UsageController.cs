@@ -48,11 +48,18 @@ internal sealed class UsageController
             [
                 new("five_hour", "Current session", "5-hour rolling window", 46, now.AddHours(2).AddMinutes(14), BucketKind.Session, false),
                 new("seven_day", "Weekly · All models", "7-day rolling window", 31, now.AddDays(3).AddHours(5), BucketKind.Weekly, false),
-                new("seven_day_fable", "Weekly · Fable", "7-day rolling window", 64, now.AddDays(3).AddHours(5), BucketKind.WeeklyModel, true),
+                new("seven_day_fable", "Weekly · Fable", "7-day rolling window", 64, now.AddDays(3).AddHours(5), BucketKind.WeeklyModel, true)
+                {
+                    Window = TimeSpan.FromDays(7), UsedOfWeekly = 32, AllowanceOfWeekly = 50,
+                },
                 new("seven_day_opus", "Weekly · Opus", "7-day rolling window", 78, now.AddDays(3).AddHours(5), BucketKind.WeeklyModel, false),
                 new("seven_day_sonnet", "Weekly · Sonnet", "7-day rolling window", 12, now.AddDays(3).AddHours(5), BucketKind.WeeklyModel, false),
             ],
             Extra = new ExtraUsage(true, 5000, 1180, 23.6, "usd"),
+            WeeklyBreakdown =
+            [
+                new("claude_code", "Claude Code", 72, 22), new("chat", "Chats", 21, 7), new("cowork", "Cowork", 7, 2),
+            ],
         };
     }
     public string? SignedOutReason { get; private set; }

@@ -7,6 +7,7 @@
   .\tools\build-installer.ps1                 # x64 (default)
   .\tools\build-installer.ps1 -Runtime win-arm64
   .\tools\build-installer.ps1 -NoTrim         # skip IL trimming (larger, for troubleshooting)
+  .\tools\build-installer.ps1 -Version 1.0.9  # override the csproj version (e.g. to test in-app updates)
 
   Output: artifacts\installer\ClaudeUsageTray-Setup-<version>-<arch>.exe
   Needs the .NET 10 SDK and Inno Setup 6 (winget install JRSoftware.InnoSetup).
@@ -14,7 +15,9 @@
 param(
     [ValidateSet('win-x64', 'win-arm64')]
     [string]$Runtime = 'win-x64',
-    [switch]$NoTrim
+    [switch]$NoTrim,
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,14 +48,14 @@ $iscc = @(
 if (-not $iscc) { throw 'Inno Setup 6 not found. Install it with: winget install JRSoftware.InnoSetup' }
 
 [xml]$xml = Get-Content $proj
-$version = @($xml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
+$version = if ($Version) { $Version } else { @($xml.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0] }
 if (-not $version) { $version = '1.0.0' }
 
 Write-Host "Publishing $Runtime v$version (self-contained$(if (-not $NoTrim) { ', trimmed' }))..." -ForegroundColor Cyan
 if (Test-Path $appDir) { Remove-Item $appDir -Recurse -Force }
 $trim = if ($NoTrim) { 'false' } else { 'true' }
 & $dotnet publish $proj -c Release -r $Runtime -o $appDir -nologo `
-    -p:SelfContained=true -p:PublishTrimmed=$trim -p:TrimMode=partial
+    -p:SelfContained=true -p:PublishTrimmed=$trim -p:TrimMode=partial "-p:Version=$version"
 if ($LASTEXITCODE) { throw "dotnet publish failed ($LASTEXITCODE)" }
 
 Write-Host 'Building setup...' -ForegroundColor Cyan

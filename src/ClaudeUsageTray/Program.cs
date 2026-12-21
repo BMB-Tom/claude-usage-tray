@@ -4,31 +4,44 @@ using Microsoft.UI.Xaml;
 namespace ClaudeUsageTray;
 
 /// <summary>
-/// Custom entry point: enforces a single instance. A second launch just asks the
-/// running instance to open its flyout (or, with --quit, to exit) and exits immediately.
-/// The installer uses the same quit event so the tray icon is removed cleanly.
+/// Custom entry point: enforces a single instance. A second launch just signals the running
+/// instance and exits immediately:
+///   (no flag)  open the flyout
+///   --quit     exit cleanly (the installer uses the same signal, so the tray icon is removed)
+///   --update   check GitHub for a newer release and install it
+/// --unregister-notifications removes the app's notification registration (run by the uninstaller).
 /// </summary>
 public static class Program
 {
     private const string MutexName = @"Local\ClaudeUsageTray.SingleInstance";
     internal const string ShowEventName = @"Local\ClaudeUsageTray.Show";
     internal const string QuitEventName = @"Local\ClaudeUsageTray.Quit";
+    internal const string UpdateEventName = @"Local\ClaudeUsageTray.Update";
 
     [STAThread]
     private static int Main(string[] args)
     {
-        bool quit = args.Any(a => a.Equals("--quit", StringComparison.OrdinalIgnoreCase));
+        bool Has(string flag) => args.Any(a => a.Equals(flag, StringComparison.OrdinalIgnoreCase));
+
+        if (Has("--unregister-notifications"))
+        {
+            WinRT.ComWrappersSupport.InitializeComWrappers();
+            Services.Notifier.UnregisterAll();
+            return 0;
+        }
+
+        bool quit = Has("--quit");
         using var mutex = new Mutex(initiallyOwned: true, MutexName, out bool isFirst);
         if (!isFirst)
         {
             try
             {
-                using var evt = EventWaitHandle.OpenExisting(quit ? QuitEventName : ShowEventName);
+                using var evt = EventWaitHandle.OpenExisting(quit ? QuitEventName : Has("--update") ? UpdateEventName : ShowEventName);
                 evt.Set();
             }
             catch
             {
-                // The other instance is still starting; nothing else to do.
+                // The other instance is still starting (or predates this signal); nothing else to do.
             }
             return 0;
         }

@@ -78,3 +78,8 @@ for ($i = 0; $i -lt $sizes.Count; $i++) {
 foreach ($p in $pngs) { $bw.Write($p) }
 $bw.Close()
 "Wrote $out"
+
+# 256 px PNG for Windows notifications (AppNotificationManager wants an image file, not an .ico).
+$png = Join-Path (Split-Path $out) 'AppIcon.png'
+[System.IO.File]::WriteAllBytes($png, $pngs[-1])
+"Wrote $png"

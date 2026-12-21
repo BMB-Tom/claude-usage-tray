@@ -90,8 +90,19 @@ internal sealed class ClaudeApi : IDisposable
         return new AccountInfo(name, email, orgId, orgName, plan);
     }
 
+    /// <summary>--diagnostics: keep the raw usage payload in the data folder, to adapt to API changes.</summary>
+    public static bool SaveRawUsage { get; set; }
+
     public async Task<UsageSnapshot> GetUsageAsync(string orgId, CancellationToken ct)
-        => ParseUsage(await GetAsync($"/api/organizations/{orgId}/usage", ct));
+    {
+        var json = await GetAsync($"/api/organizations/{orgId}/usage", ct);
+        if (SaveRawUsage)
+        {
+            try { File.WriteAllText(Path.Combine(AppPaths.DataDir, "usage-raw.json"), json); }
+            catch { /* diagnostics only */ }
+        }
+        return ParseUsage(json);
+    }
 
     public async Task<IReadOnlyList<(string? Model, DateTimeOffset Updated)>> GetRecentChatsAsync(string orgId, CancellationToken ct)
     {
@@ -114,9 +125,28 @@ internal sealed class ClaudeApi : IDisposable
     internal static UsageSnapshot ParseUsage(string json)
     {
         using var doc = JsonDocument.Parse(json);
+        var root = doc.RootElement;
         var buckets = new List<LimitBucket>();
         ExtraUsage? extra = null;
-        foreach (var p in doc.RootElement.EnumerateObject())
+
+        // Current payloads list every limit, including per-model ones such as Fable, in "limits".
+        if (root.TryGetProperty("limits", out var limits) && limits.ValueKind == JsonValueKind.Array)
+        {
+            var shares = ParseScopedShares(root);
+            int index = 0;
+            foreach (var l in limits.EnumerateArray())
+            {
+                if (l.ValueKind == JsonValueKind.Object && DescribeLimit(l, shares.GetValueOrDefault(index)) is { } b
+                    && buckets.All(x => x.Key != b.Key))
+                    buckets.Add(b);
+                index++;
+            }
+        }
+
+        // Older payloads (and anything "limits" doesn't cover): one object per window. When "limits" is
+        // present, only the well-known window keys are trusted; the rest are unannounced codename fields.
+        bool haveLimits = buckets.Count > 0;
+        foreach (var p in root.EnumerateObject())
         {
             var v = p.Value;
             if (v.ValueKind != JsonValueKind.Object) continue;
@@ -127,12 +157,15 @@ internal sealed class ClaudeApi : IDisposable
                     Num(v, "monthly_limit"), Num(v, "used_credits"), Num(v, "utilization"), Str(v, "currency"));
                 continue;
             }
-            if (!v.TryGetProperty("utilization", out var u) || u.ValueKind != JsonValueKind.Number) continue;
-            var described = Describe(p.Name, u.GetDouble(), ParseTime(Str(v, "resets_at")));
+            if (buckets.Any(x => x.Key == p.Name)) continue;
+            if (haveLimits && p.Name is not ("five_hour" or "seven_day") && !p.Name.StartsWith("seven_day_", StringComparison.Ordinal)) continue;
+            if ((Num(v, "utilization_precise") ?? Num(v, "utilization")) is not { } u) continue;
+            var described = Describe(p.Name, u, ParseTime(Str(v, "resets_at")));
             if (described is not null) buckets.Add(described);
         }
+
         buckets.Sort((a, b) => Order(a).CompareTo(Order(b)));
-        return new UsageSnapshot { Buckets = buckets, Extra = extra };
+        return new UsageSnapshot { Buckets = buckets, Extra = extra, WeeklyBreakdown = ParseBreakdown(root) };
 
         static int Order(LimitBucket b) => b.Kind switch
         {
@@ -144,13 +177,84 @@ internal sealed class ClaudeApi : IDisposable
         };
     }
 
+    private static readonly TimeSpan SessionWindow = TimeSpan.FromHours(5);
+    private static readonly TimeSpan WeekWindow = TimeSpan.FromDays(7);
+
+    /// <summary>One entry of "limits": { kind, group, percent(_precise), resets_at, scope{model|surface}, scope_key }.</summary>
+    private static LimitBucket? DescribeLimit(JsonElement l, (double Used, double Allowance)? share)
+    {
+        if ((Num(l, "percent_precise") ?? Num(l, "percent")) is not { } pct) return null;
+        pct = Math.Clamp(pct, 0, 100);
+        var kind = Str(l, "kind") ?? "";
+        var group = Str(l, "group") ?? "";
+        var resets = ParseTime(Str(l, "resets_at"));
+        var scopeKey = Str(l, "scope_key");
+        string? scopeName = null;
+        if (l.TryGetProperty("scope", out var scope) && scope.ValueKind == JsonValueKind.Object)
+            scopeName = ScopeName(scope, "model") ?? ScopeName(scope, "surface");
+        bool fable = scopeKey?.Contains("fable", StringComparison.OrdinalIgnoreCase) == true
+                     || scopeName?.Contains("fable", StringComparison.OrdinalIgnoreCase) == true;
+        var label = scopeName ?? (scopeKey is null ? null : Title(scopeKey));
+
+        if (kind == "session" || (group == "session" && label is null))
+            return new("five_hour", "Current session", "5-hour rolling window", pct, resets, BucketKind.Session, false) { Window = SessionWindow };
+        if (kind == "weekly_all" || (group == "weekly" && label is null))
+            return new("seven_day", "Weekly · All models", "7-day rolling window", pct, resets, BucketKind.Weekly, false) { Window = WeekWindow };
+        if (group == "weekly" || kind.StartsWith("weekly", StringComparison.Ordinal))
+        {
+            var key = "seven_day_" + (scopeKey ?? Slug(label ?? kind));
+            return new(key, $"Weekly · {label ?? "Scoped"}", "7-day rolling window", pct, resets, BucketKind.WeeklyModel, fable)
+            {
+                Window = WeekWindow,
+                UsedOfWeekly = share?.Used,
+                AllowanceOfWeekly = share?.Allowance,
+            };
+        }
+        // An unfamiliar window (say, daily): show it, without guessing its length.
+        var title = Title(kind.Length > 0 ? kind : group) + (label is null ? "" : $" · {label}");
+        return new($"{kind}_{scopeKey ?? Slug(label ?? "")}".TrimEnd('_'), title, "Rolling window", pct, resets, BucketKind.Other, fable);
+
+        static string? ScopeName(JsonElement scope, string name) =>
+            scope.TryGetProperty(name, out var s) && s.ValueKind == JsonValueKind.Object ? Str(s, "display_name") ?? Str(s, "id") : null;
+        static string Slug(string s) => new(s.ToLowerInvariant().Select(c => char.IsLetterOrDigit(c) ? c : '_').ToArray());
+    }
+
+    /// <summary>"weekly_scoped_shares": [{ limit_index, used_percent_of_weekly, allowance_percent_of_weekly }].</summary>
+    private static Dictionary<int, (double Used, double Allowance)?> ParseScopedShares(JsonElement root)
+    {
+        var map = new Dictionary<int, (double, double)?>();
+        if (!root.TryGetProperty("weekly_scoped_shares", out var arr) || arr.ValueKind != JsonValueKind.Array) return map;
+        foreach (var s in arr.EnumerateArray())
+        {
+            if (s.ValueKind != JsonValueKind.Object || Num(s, "limit_index") is not { } i) continue;
+            if (Num(s, "used_percent_of_weekly") is { } used && Num(s, "allowance_percent_of_weekly") is { } allow)
+                map[(int)i] = (used, allow);
+        }
+        return map;
+    }
+
+    /// <summary>"seven_day_breakdown": { rows: [{ key, display_name, percent, percent_of_limit }] }.</summary>
+    private static IReadOnlyList<UsageShare> ParseBreakdown(JsonElement root)
+    {
+        if (!root.TryGetProperty("seven_day_breakdown", out var b) || b.ValueKind != JsonValueKind.Object
+            || !b.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array) return [];
+        var list = new List<UsageShare>();
+        foreach (var r in rows.EnumerateArray())
+        {
+            if (r.ValueKind != JsonValueKind.Object || Num(r, "percent") is not { } pct) continue;
+            var key = Str(r, "key") ?? "";
+            list.Add(new UsageShare(key, Str(r, "display_name") ?? Title(key), pct, Num(r, "percent_of_limit")));
+        }
+        return list;
+    }
+
     private static LimitBucket? Describe(string key, double utilization, DateTimeOffset? resets)
     {
         utilization = Math.Clamp(utilization, 0, 100);
         if (key == "five_hour")
-            return new(key, "Current session", "5-hour rolling window", utilization, resets, BucketKind.Session, false);
+            return new(key, "Current session", "5-hour rolling window", utilization, resets, BucketKind.Session, false) { Window = SessionWindow };
         if (key == "seven_day")
-            return new(key, "Weekly · All models", "7-day rolling window", utilization, resets, BucketKind.Weekly, false);
+            return new(key, "Weekly · All models", "7-day rolling window", utilization, resets, BucketKind.Weekly, false) { Window = WeekWindow };
         if (key.StartsWith("seven_day_", StringComparison.Ordinal))
         {
             var rest = key["seven_day_".Length..];
@@ -161,7 +265,7 @@ internal sealed class ClaudeApi : IDisposable
                 _ => Title(rest),
             };
             return new(key, $"Weekly · {title}", "7-day rolling window", utilization, resets, BucketKind.WeeklyModel,
-                rest.Contains("fable", StringComparison.OrdinalIgnoreCase));
+                rest.Contains("fable", StringComparison.OrdinalIgnoreCase)) { Window = WeekWindow };
         }
         if (key.Contains("fable", StringComparison.OrdinalIgnoreCase))
             return new(key, "Fable", "Rolling window", utilization, resets, BucketKind.WeeklyModel, true);

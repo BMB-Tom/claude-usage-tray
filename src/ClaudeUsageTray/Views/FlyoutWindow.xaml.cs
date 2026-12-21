@@ -31,6 +31,7 @@ public sealed partial class FlyoutWindow : Window
     private readonly MeterBar _fableBar = new(7);
     private readonly MeterBar _extraBar = new(6);
     private readonly SegmentBar _shareBar = new(10);
+    private readonly SegmentBar _breakdownBar = new(7);
     private readonly ActivityChart _activity = new();
     private readonly Dictionary<string, LimitRow> _rows = new();
     private readonly DispatcherQueueTimer _clock;
@@ -52,10 +53,15 @@ public sealed partial class FlyoutWindow : Window
     internal Func<Native.RECT?>? TrayRectProvider { get; set; }
     internal event Action<string>? SignInRequested;
     internal event Action? QuitRequested;
+    internal event Action? UpdateRequested;
+    internal event Action? CheckUpdatesRequested;
 
-    internal FlyoutWindow(UsageController controller)
+    private readonly UpdateService _updates;
+
+    internal FlyoutWindow(UsageController controller, UpdateService updates)
     {
         _ctl = controller;
+        _updates = updates;
         InitializeComponent();
         Hwnd = WindowNative.GetWindowHandle(this);
         SystemBackdrop = new GlassBackdrop();
@@ -65,10 +71,20 @@ public sealed partial class FlyoutWindow : Window
         FableBarHost.Child = _fableBar;
         ExtraBarHost.Child = _extraBar;
         ShareBarHost.Child = _shareBar;
+        BreakdownBarHost.Child = _breakdownBar;
         ActivityHost.Child = _activity;
 
         RangeHighlight.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(320) };
         RangeBar.SizeChanged += (_, _) => UpdateRangeHighlight();
+
+        // The real layout is the source of truth for sizing and scrolling: whenever the content's
+        // actual height changes (cards appear, text rewraps, insights expand), re-fit the window.
+        ContentPanel.SizeChanged += (_, e) =>
+        {
+            UpdateScrollability();
+            if (_visible && Math.Abs(e.NewSize.Height - e.PreviousSize.Height) > 0.5) ScheduleFit();
+        };
+        Scroller.SizeChanged += (_, _) => UpdateScrollability();
 
         WireEvents();
 
@@ -134,6 +150,12 @@ public sealed partial class FlyoutWindow : Window
             await _ctl.SignOutAsync();
         };
         QuitButton.Click += (_, _) => QuitRequested?.Invoke();
+        UpdateButton.Click += (_, _) => UpdateRequested?.Invoke();
+        CheckUpdatesButton.Click += (_, _) =>
+        {
+            if (_updates.State == UpdateState.Available) UpdateRequested?.Invoke();
+            else CheckUpdatesRequested?.Invoke();
+        };
 
         RefreshCombo.SelectionChanged += (_, _) =>
         {
@@ -188,6 +210,7 @@ public sealed partial class FlyoutWindow : Window
 
         _heightDip = Math.Clamp(MeasureContent(), MinHeightDip, MaxHeightDip());
         ApplyBounds(_heightDip);
+        Scroller.ChangeView(null, 0, null, disableAnimation: true); // always open at the top
         AppWindow.Show(true);
         Activate();
         Native.SetForegroundWindow(Hwnd);
@@ -274,23 +297,43 @@ public sealed partial class FlyoutWindow : Window
 
     private double MaxHeightDip() => Math.Max(MinHeightDip, _work.Height / _scale - MarginDip * 2);
 
+    /// <summary>What the window frame takes from the client area, in DIPs (outer size minus client size).</summary>
+    private (double Width, double Height) ChromeDip()
+    {
+        var outer = AppWindow.Size;
+        var client = AppWindow.ClientSize;
+        return (Math.Max(0, outer.Width - client.Width) / _scale, Math.Max(0, outer.Height - client.Height) / _scale);
+    }
+
+    /// <summary>Outer window height (DIPs) that shows all content without scrolling.</summary>
     private double MeasureContent()
     {
-        ContentPanel.Measure(new Size(WidthDip, double.PositiveInfinity));
+        var (chromeW, chromeH) = ChromeDip();
+        // Measure at the width the content really gets. Measuring at the full window width made text
+        // wrap onto fewer lines than on screen, so the window came out too short and scrolling stayed off.
+        double width = Scroller.ActualWidth > 0 ? Scroller.ActualWidth : WidthDip - chromeW;
+        ContentPanel.Measure(new Size(width, double.PositiveInfinity));
         var h = ContentPanel.DesiredSize.Height;
         if (h < 60) return _heightDip;
-        h += 4; // window border
-        // Only allow scrolling when the content genuinely doesn't fit on screen.
-        bool overflow = h > MaxHeightDip();
-        Scroller.VerticalScrollMode = overflow ? ScrollMode.Enabled : ScrollMode.Disabled;
-        Scroller.VerticalScrollBarVisibility = overflow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
-        return h;
+        return h + chromeH;
+    }
+
+    /// <summary>Scrolling (and the scroll indicator) only when the content is taller than the viewport.</summary>
+    private void UpdateScrollability()
+    {
+        bool overflow = ContentPanel.ActualHeight > Scroller.ActualHeight + 0.5;
+        var mode = overflow ? ScrollMode.Enabled : ScrollMode.Disabled;
+        if (Scroller.VerticalScrollMode != mode) Scroller.VerticalScrollMode = mode;
+        var bar = overflow ? ScrollBarVisibility.Auto : ScrollBarVisibility.Hidden;
+        if (Scroller.VerticalScrollBarVisibility != bar) Scroller.VerticalScrollBarVisibility = bar;
+        if (!overflow && Scroller.VerticalOffset > 0) Scroller.ChangeView(null, 0, null, disableAnimation: true);
     }
 
     private void ApplyBounds(double heightDip)
     {
         int w = (int)Math.Round(WidthDip * _scale);
-        int h = (int)Math.Round(Math.Min(heightDip, MaxHeightDip()) * _scale);
+        // Round up so a fractional DIP height never leaves a sliver of overflow (and a stray scrollbar).
+        int h = (int)Math.Ceiling(Math.Min(heightDip, MaxHeightDip()) * _scale - 0.01);
         int m = (int)Math.Round(MarginDip * _scale);
         int x = _edge == Edge.Left ? _work.Left + m : _work.Right - w - m;
         int y = _edge == Edge.Top ? _work.Top + m : _work.Bottom - h - m;
@@ -437,10 +480,67 @@ public sealed partial class FlyoutWindow : Window
         }
         finally { _suppressSettingEvents = false; }
 
+        RenderUpdateSetting();
         var acc = _ctl.Account;
         AccountCard.Visibility = _ctl.IsSignedIn ? Visibility.Visible : Visibility.Collapsed;
         AccountName.Text = acc?.Email ?? acc?.Name ?? "Signed in";
         AccountDetail.Text = acc is null ? "" : $"{acc.Plan} plan{(string.IsNullOrEmpty(acc.OrganizationName) ? "" : $" · {acc.OrganizationName}")}";
+    }
+
+    // ------------------------------------------------------------------ updates
+
+    /// <summary>Banner under the header plus the Settings row; cheap enough to call on every change.</summary>
+    internal void RenderUpdate()
+    {
+        var u = _updates;
+        var info = u.Available;
+        bool busy = u.State is UpdateState.Downloading or UpdateState.Installing;
+        bool show = info is not null && (u.State is UpdateState.Available or UpdateState.Downloading or UpdateState.Installing
+                                         || (u.State == UpdateState.Failed && info is not null));
+        bool wasShown = UpdateCard.Visibility == Visibility.Visible;
+        UpdateCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show && info is not null)
+        {
+            UpdateTitle.Text = u.State switch
+            {
+                UpdateState.Downloading => $"Downloading {info.Display}…",
+                UpdateState.Installing => $"Installing {info.Display}…",
+                UpdateState.Failed => "Update didn't finish",
+                _ => $"Version {info.Display} is available",
+            };
+            UpdateDetail.Text = u.State switch
+            {
+                UpdateState.Downloading => $"{u.Progress:P0} of {Format.Bytes(info.AssetSize)}",
+                UpdateState.Installing => "Claude Usage Tray will restart in a moment",
+                UpdateState.Failed => u.Error ?? "Try again in a moment.",
+                _ => $"You have {UpdateService.CurrentDisplay}. Updating takes a few seconds.",
+            };
+            UpdateProgress.Visibility = busy ? Visibility.Visible : Visibility.Collapsed;
+            UpdateProgress.IsIndeterminate = u.State == UpdateState.Installing;
+            UpdateProgress.Value = u.Progress;
+            UpdateButton.Visibility = busy ? Visibility.Collapsed : Visibility.Visible;
+            UpdateButton.Content = u.State == UpdateState.Failed ? "Retry" : "Update";
+            if (!wasShown && _visible) Anim.Enter(UpdateCard, dy: 14, durationMs: 520);
+        }
+        if (show != wasShown) ScheduleFit();
+        if (_settingsOpen) RenderUpdateSetting();
+    }
+
+    private void RenderUpdateSetting()
+    {
+        var u = _updates;
+        UpdateStatusText.Text = u.State switch
+        {
+            UpdateState.Checking => "Checking GitHub…",
+            UpdateState.Available when u.Available is { } a => $"Version {a.Display} is available",
+            UpdateState.Downloading => $"Downloading… {u.Progress:P0}",
+            UpdateState.Installing => "Installing…",
+            UpdateState.Failed => u.Error ?? "Couldn't check for updates",
+            UpdateState.UpToDate => $"Version {UpdateService.CurrentDisplay} · up to date" + (u.LastChecked is { } t ? $" · checked {Format.Ago(t)}" : ""),
+            _ => $"Version {UpdateService.CurrentDisplay}",
+        };
+        CheckUpdatesButton.Content = u.State == UpdateState.Available ? "Update" : "Check now";
+        CheckUpdatesButton.IsEnabled = u.State is not (UpdateState.Checking or UpdateState.Downloading or UpdateState.Installing);
     }
 
     // ------------------------------------------------------------------ rendering
@@ -483,6 +583,7 @@ public sealed partial class FlyoutWindow : Window
         RenderBanner();
         RenderSession(animate);
         RenderLimits(animate);
+        RenderBreakdown(animate);
         RenderFable(animate);
         RenderExtra(animate);
         if (InsightsPanel.Visibility == Visibility.Visible) RenderInsights(animate && _insightsAnimate);
@@ -505,9 +606,15 @@ public sealed partial class FlyoutWindow : Window
     private static double? Elapsed(LimitBucket b)
     {
         if (b.ResetsAt is not { } reset) return null;
-        var window = b.Kind == BucketKind.Session ? TimeSpan.FromHours(5) : TimeSpan.FromDays(7);
+        TimeSpan? window = b.Window ?? b.Kind switch
+        {
+            BucketKind.Session => TimeSpan.FromHours(5),
+            BucketKind.Weekly or BucketKind.WeeklyModel => TimeSpan.FromDays(7),
+            _ => null,
+        };
+        if (window is not { } w) return null;
         var left = reset - DateTimeOffset.Now;
-        return Math.Clamp(1 - left / window, 0, 1);
+        return Math.Clamp(1 - left / w, 0, 1);
     }
 
     private void RenderSession(bool animate)
@@ -587,9 +694,48 @@ public sealed partial class FlyoutWindow : Window
             FablePct.Text = "";
         }
 
+        // Fable's cap is a slice of the all-models weekly allowance; say how big, and how much is gone.
+        if (bucket is { AllowanceOfWeekly: { } allow, UsedOfWeekly: { } used })
+        {
+            FableShareText.Text = $"Fable can use up to {allow:0}% of your weekly limit, and has used {used:0}% of it so far.";
+            FableShareText.Visibility = Visibility.Visible;
+        }
+        else FableShareText.Visibility = Visibility.Collapsed;
+
+        bool hasLocal = local is { Requests: > 0 };
+        FableLocalLabel.Text = $"CLAUDE CODE ON THIS PC · {RangeLabel().ToUpperInvariant()}";
+        FableLocalLabel.Visibility = hasLocal ? Visibility.Visible : Visibility.Collapsed;
+        FableLocalTiles.Visibility = hasLocal ? Visibility.Visible : Visibility.Collapsed;
+        FableLocalNote.Text = $"No Fable requests from Claude Code on this PC in the {RangeLabel()}.";
+        FableLocalNote.Visibility = hasLocal ? Visibility.Collapsed : Visibility.Visible;
+
         FableRequests.Text = local is null ? "0" : local.Requests.ToString("N0");
         FableTokens.Text = local is null ? "0" : Format.Tokens(local.OutputTokens);
         FableEffort.Text = local?.TopEffort is { } te ? ModelNames.Effort(te.Effort) : "–";
+    }
+
+    private static Color ProductColor(string key, int index) => key switch
+    {
+        "claude_code" => Palette.Hex(0xFFFF8A65),
+        "chat" => Palette.Hex(0xFF60A5FA),
+        "cowork" => Palette.Hex(0xFF5EEAD4),
+        "other" => Palette.Hex(0xFF94A3B8),
+        _ => Palette.ForModel(key, index + 3),
+    };
+
+    private void RenderBreakdown(bool animate)
+    {
+        var rows = (_ctl.Usage?.WeeklyBreakdown ?? []).Where(r => r.Percent > 0).ToList();
+        BreakdownPanel.Visibility = rows.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (rows.Count == 0) return;
+        _breakdownBar.SetSegments(rows.Select((r, i) => (r.Percent, ProductColor(r.Key, i))).ToList(), animate, 120);
+        BreakdownLegend.Children.Clear();
+        for (int i = 0; i < rows.Count; i++)
+        {
+            var r = rows[i];
+            var value = r.PercentOfLimit is { } ofLimit ? $"{r.Percent:0}% · {ofLimit:0}% of limit" : $"{r.Percent:0}%";
+            BreakdownLegend.Children.Add(LegendRow(ProductColor(r.Key, i), r.Name, value));
+        }
     }
 
     private void RenderExtra(bool animate)
@@ -628,11 +774,12 @@ public sealed partial class FlyoutWindow : Window
         }
         foreach (var row in _rows.Values) row.UpdateCaption();
         if (_ctl.Usage?.Fable is { } f)
-            FableCaption.Text = f.ResetsAt is { } fr ? $"Weekly Fable limit · resets {Format.ResetPhrase(fr)} ({Format.ResetClock(fr)})" : "Weekly Fable limit";
+            FableCaption.Text = f.ResetsAt is { } fr ? $"Weekly Fable limit · resets {Format.ResetPhrase(fr)} · {Format.ResetClock(fr)}" : "Weekly Fable limit";
         else if (_ctl.Usage is not null)
-            FableCaption.Text = $"Fable draws from your weekly all-models limit. Local Claude Code activity, {RangeLabel()}:";
+            FableCaption.Text = "Your plan has no separate Fable limit; Fable counts toward your weekly all-models limit.";
         else
-            FableCaption.Text = $"Local Claude Code activity, {RangeLabel()}:";
+            FableCaption.Text = "";
+        FableCaption.Visibility = FableCaption.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         UpdatedText.Text = _ctl.IsRefreshing ? "Refreshing…"
             : _ctl.LastUpdated is { } t ? $"Updated {Format.Ago(t)}" : "";
